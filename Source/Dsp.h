@@ -1,0 +1,519 @@
+#pragma once
+// VOX DMNT - nucleo DSP en C++ puro (sin dependencias). Sin AVX2: apto para CPUs antiguas.
+#include <vector>
+#include <cmath>
+#include <algorithm>
+
+namespace vox
+{
+constexpr float kTwoPi = 6.28318530718f;
+
+inline float dbToLin (float db)  { return std::pow (10.0f, db * 0.05f); }
+inline float linToDb (float x)   { return 20.0f * std::log10 (std::max (x, 1.0e-9f)); }
+inline float onePoleCoef (float ms, double sr) { return std::exp (-1.0f / (std::max (ms, 0.01f) * 0.001f * (float) sr)); }
+
+// ---------------------------------------------------------------- Pitch shifter
+// Dos lineas de retardo cruzadas (ventana Hann, suma = 1) + interpolacion Hermite.
+class PitchShifter
+{
+public:
+    void prepare (int windowSamples)
+    {
+        window = (float) windowSamples;
+        size = windowSamples + 8;
+        buf.assign ((size_t) size, 0.0f);
+        reset();
+    }
+    void reset() { std::fill (buf.begin(), buf.end(), 0.0f); w = 0; phase = 0.0; }
+
+    float process (float x, float ratio)
+    {
+        buf[(size_t) w] = x;
+        double p2 = phase + 0.5;
+        if (p2 >= 1.0) p2 -= 1.0;
+
+        const float y = read ((float) phase * window) * gain ((float) phase)
+                      + read ((float) p2 * window)    * gain ((float) p2);
+
+        phase += (double) (1.0f - ratio) / (double) window;
+        while (phase >= 1.0) phase -= 1.0;
+        while (phase < 0.0)  phase += 1.0;
+
+        if (++w >= size) w = 0;
+        return y;
+    }
+
+private:
+    static float gain (float p) { return 0.5f - 0.5f * std::cos (kTwoPi * p); }
+
+    float read (float d) const
+    {
+        float pos = (float) w - d;
+        while (pos < 0.0f) pos += (float) size;
+        int i1 = (int) pos;
+        const float f = pos - (float) i1;
+        if (i1 >= size) i1 -= size;
+        const int i0 = (i1 == 0) ? size - 1 : i1 - 1;
+        const int i2 = (i1 + 1) % size;
+        const int i3 = (i1 + 2) % size;
+        const float a = buf[(size_t) i0], b = buf[(size_t) i1], c = buf[(size_t) i2], e = buf[(size_t) i3];
+        const float c1 = 0.5f * (c - a);
+        const float c2 = a - 2.5f * b + 2.0f * c - 0.5f * e;
+        const float c3 = 0.5f * (e - a) + 1.5f * (b - c);
+        return ((c3 * f + c2) * f + c1) * f + b;
+    }
+
+    std::vector<float> buf;
+    int size = 0, w = 0;
+    float window = 1.0f;
+    double phase = 0.0;
+};
+
+// ---------------------------------------------------------------- Detector de tono (YIN)
+class PitchDetector
+{
+public:
+    void prepare (double sr)
+    {
+        dec = std::max (1, (int) std::lround (sr / 22050.0));
+        srD = (float) (sr / dec);
+        tauMin = std::max (2, (int) (srD / 600.0f));
+        tauMax = (int) (srD / 70.0f);
+        frameLen = win + tauMax + 1;
+        ring.assign (4096, 0.0f);
+        frame.assign ((size_t) frameLen, 0.0f);
+        d.assign ((size_t) tauMax + 2, 0.0f);
+        cmnd.assign ((size_t) tauMax + 2, 0.0f);
+        rw = 0; hop = 0; acc = 0.0f; accN = 0;
+    }
+
+    // Devuelve true cuando hay un nuevo analisis; f0 = 0 si no hay voz.
+    bool push (float x, float& f0)
+    {
+        acc += x;
+        if (++accN < dec) return false;
+        ring[(size_t) rw] = acc / (float) dec;
+        acc = 0.0f; accN = 0;
+        rw = (rw + 1) & 4095;
+        if (++hop < hopSize) return false;
+        hop = 0;
+        f0 = analyse();
+        return true;
+    }
+
+private:
+    float analyse()
+    {
+        double energy = 0.0;
+        for (int k = 0; k < frameLen; ++k)
+        {
+            const float v = ring[(size_t) ((rw - frameLen + k) & 4095)];
+            frame[(size_t) k] = v;
+            energy += (double) v * v;
+        }
+        if (std::sqrt (energy / frameLen) < 0.003) return 0.0f;
+
+        for (int tau = 1; tau <= tauMax; ++tau)
+        {
+            float sum = 0.0f;
+            const float* a = frame.data();
+            const float* b = frame.data() + tau;
+            for (int j = 0; j < win; ++j) { const float df = a[j] - b[j]; sum += df * df; }
+            d[(size_t) tau] = sum;
+        }
+        cmnd[0] = 1.0f;
+        float running = 0.0f;
+        for (int tau = 1; tau <= tauMax; ++tau)
+        {
+            running += d[(size_t) tau];
+            cmnd[(size_t) tau] = d[(size_t) tau] * (float) tau / (running + 1.0e-12f);
+        }
+        int tau = tauMin;
+        bool found = false;
+        while (tau < tauMax)
+        {
+            if (cmnd[(size_t) tau] < 0.15f)
+            {
+                while (tau + 1 < tauMax && cmnd[(size_t) tau + 1] < cmnd[(size_t) tau]) ++tau;
+                found = true;
+                break;
+            }
+            ++tau;
+        }
+        if (! found || tau < 2 || tau + 1 > tauMax) return 0.0f;
+
+        const float x0 = cmnd[(size_t) tau - 1], x1 = cmnd[(size_t) tau], x2 = cmnd[(size_t) tau + 1];
+        const float den = x0 - 2.0f * x1 + x2;
+        const float shift = std::fabs (den) > 1.0e-9f ? 0.5f * (x0 - x2) / den : 0.0f;
+        const float tauI = (float) tau + std::max (-1.0f, std::min (1.0f, shift));
+        return srD / tauI;
+    }
+
+    static constexpr int win = 768;
+    static constexpr int hopSize = 256;
+    int dec = 2, tauMin = 2, tauMax = 300, frameLen = 1100, rw = 0, hop = 0, accN = 0;
+    float srD = 22050.0f, acc = 0.0f;
+    std::vector<float> ring, frame, d, cmnd;
+};
+
+inline float snapToScale (float midi, int key, int scale)
+{
+    static const bool maj[12] = { 1,0,1,0,1,1,0,1,0,1,0,1 };
+    static const bool mnr[12] = { 1,0,1,1,0,1,0,1,1,0,1,0 };
+    const int base = (int) std::lround (midi);
+    float best = (float) base, bd = 1.0e9f;
+    for (int off = -2; off <= 2; ++off)
+    {
+        const int c = base + off;
+        const int pc = ((c - key) % 12 + 12) % 12;
+        const bool ok = scale == 0 || (scale == 1 ? maj[pc] : mnr[pc]);
+        if (! ok) continue;
+        const float dist = std::fabs (midi - (float) c);
+        if (dist < bd) { bd = dist; best = (float) c; }
+    }
+    return best;
+}
+
+// ---------------------------------------------------------------- Biquad (RBJ)
+struct Biquad
+{
+    float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0, z1 = 0, z2 = 0;
+    void reset() { z1 = z2 = 0.0f; }
+    float process (float x)
+    {
+        const float y = b0 * x + z1;
+        z1 = b1 * x - a1 * y + z2;
+        z2 = b2 * x - a2 * y;
+        return y;
+    }
+    void set (float nb0, float nb1, float nb2, float a0, float na1, float na2)
+    {
+        b0 = nb0 / a0; b1 = nb1 / a0; b2 = nb2 / a0; a1 = na1 / a0; a2 = na2 / a0;
+    }
+    static float clampF (float f, double sr) { return std::max (10.0f, std::min (f, (float) (sr * 0.45))); }
+
+    void setHighpass (double sr, float f, float q = 0.7071f)
+    {
+        const float w0 = kTwoPi * clampF (f, sr) / (float) sr, cw = std::cos (w0), al = std::sin (w0) / (2.0f * q);
+        set ((1 + cw) * 0.5f, -(1 + cw), (1 + cw) * 0.5f, 1 + al, -2 * cw, 1 - al);
+    }
+    void setLowpass (double sr, float f, float q = 0.7071f)
+    {
+        const float w0 = kTwoPi * clampF (f, sr) / (float) sr, cw = std::cos (w0), al = std::sin (w0) / (2.0f * q);
+        set ((1 - cw) * 0.5f, 1 - cw, (1 - cw) * 0.5f, 1 + al, -2 * cw, 1 - al);
+    }
+    void setPeaking (double sr, float f, float q, float gainDb)
+    {
+        const float A = std::pow (10.0f, gainDb / 40.0f);
+        const float w0 = kTwoPi * clampF (f, sr) / (float) sr, cw = std::cos (w0), al = std::sin (w0) / (2.0f * q);
+        set (1 + al * A, -2 * cw, 1 - al * A, 1 + al / A, -2 * cw, 1 - al / A);
+    }
+    void setHighShelf (double sr, float f, float gainDb)
+    {
+        const float A = std::pow (10.0f, gainDb / 40.0f);
+        const float w0 = kTwoPi * clampF (f, sr) / (float) sr, cw = std::cos (w0), sw = std::sin (w0);
+        const float beta = 2.0f * std::sqrt (A) * (sw * 0.5f * 1.41421356f);
+        set (A * ((A + 1) + (A - 1) * cw + beta), -2 * A * ((A - 1) + (A + 1) * cw), A * ((A + 1) + (A - 1) * cw - beta),
+             (A + 1) - (A - 1) * cw + beta, 2 * ((A - 1) - (A + 1) * cw), (A + 1) - (A - 1) * cw - beta);
+    }
+};
+
+// ---------------------------------------------------------------- Gate
+struct Gate
+{
+    void prepare (double s) { sr = s; env = 0; gain = 1; open = false; hold = 0; atk = onePoleCoef (2.0f, sr); envRel = onePoleCoef (10.0f, sr); holdLen = (int) (0.05 * sr); }
+    void set (float thrDb, float relMs) { thr = dbToLin (thrDb); closeThr = thr * 0.708f; rel = onePoleCoef (relMs, sr); }
+    void process (float& l, float& r)
+    {
+        const float a = std::max (std::fabs (l), std::fabs (r));
+        env = a > env ? a : a + (env - a) * envRel;
+        if (env > thr) { open = true; hold = holdLen; }
+        else if (env < closeThr) { if (hold > 0) --hold; else open = false; }
+        const float target = open ? 1.0f : 0.01f;
+        gain = target > gain ? target + (gain - target) * atk : target + (gain - target) * rel;
+        l *= gain; r *= gain;
+    }
+    double sr = 44100; float thr = 0.003f, closeThr = 0.002f, env = 0, gain = 1, atk = 0, rel = 0, envRel = 0; bool open = false; int hold = 0, holdLen = 2205;
+};
+
+// ---------------------------------------------------------------- Compresor
+struct Compressor
+{
+    void prepare (double s) { sr = s; gr = 0; atk = onePoleCoef (8.0f, sr); rel = onePoleCoef (120.0f, sr); }
+    void set (float t, float r, float mk) { thr = t; ratio = std::max (1.0f, r); makeup = mk; }
+    void process (float& l, float& r)
+    {
+        const float over = linToDb (std::max (std::fabs (l), std::fabs (r))) - thr;
+        const float knee = 6.0f, slope = 1.0f / ratio - 1.0f;
+        float tgt;
+        if (2.0f * over < -knee) tgt = 0.0f;
+        else if (2.0f * std::fabs (over) <= knee) { const float t = over + knee * 0.5f; tgt = slope * t * t / (2.0f * knee); }
+        else tgt = slope * over;
+        gr = tgt < gr ? tgt + (gr - tgt) * atk : tgt + (gr - tgt) * rel;
+        const float g = dbToLin (gr + makeup);
+        l *= g; r *= g;
+    }
+    double sr = 44100; float thr = -18, ratio = 3, makeup = 0, gr = 0, atk = 0, rel = 0;
+};
+
+// ---------------------------------------------------------------- De-esser (crossover Linkwitz-Riley 4o orden, suma plana)
+struct DeEsser
+{
+    void prepare (double s)
+    {
+        sr = s; env = 0; gr = 0;
+        for (int c = 0; c < 2; ++c) for (int k = 0; k < 2; ++k) { hp[c][k].reset(); lp[c][k].reset(); }
+        atk = onePoleCoef (0.5f, sr); rel = onePoleCoef (25.0f, sr); grAtk = onePoleCoef (1.0f, sr); grRel = onePoleCoef (30.0f, sr);
+    }
+    void set (float freq, float amount)
+    {
+        for (int c = 0; c < 2; ++c) for (int k = 0; k < 2; ++k) { hp[c][k].setHighpass (sr, freq); lp[c][k].setLowpass (sr, freq); }
+        ratio = 1.0f + 7.0f * amount;
+    }
+    void process (float& l, float& r)
+    {
+        float* io[2] = { &l, &r };
+        float hi[2], lo[2];
+        for (int c = 0; c < 2; ++c)
+        {
+            hi[c] = hp[c][1].process (hp[c][0].process (*io[c]));
+            lo[c] = lp[c][1].process (lp[c][0].process (*io[c]));
+        }
+        const float a = std::max (std::fabs (hi[0]), std::fabs (hi[1]));
+        env = a > env ? a + (env - a) * atk : a + (env - a) * rel;
+        const float over = linToDb (env) - thrDb;
+        const float tgt = over > 0.0f ? -std::min (12.0f, over * (1.0f - 1.0f / ratio)) : 0.0f;
+        gr = tgt < gr ? tgt + (gr - tgt) * grAtk : tgt + (gr - tgt) * grRel;
+        const float g = dbToLin (gr);
+        l = lo[0] + hi[0] * g;
+        r = lo[1] + hi[1] * g;
+    }
+    double sr = 44100; Biquad hp[2][2], lp[2][2]; float env = 0, gr = 0, ratio = 1, atk = 0, rel = 0, grAtk = 0, grRel = 0, thrDb = -30.0f;
+};
+
+// ---------------------------------------------------------------- Saturacion / tono
+inline float saturate (float x, float drive01)
+{
+    const float g = 1.0f + drive01 * 8.0f;
+    return std::tanh (g * x) / std::sqrt (g);
+}
+inline float toneCoeff (float tone01, double sr)
+{
+    const float fc = std::min (800.0f * std::pow (22.0f, tone01), (float) (sr * 0.45));
+    return 1.0f - std::exp (-kTwoPi * fc / (float) sr);
+}
+struct TiltLowpass
+{
+    float z1 = 0.0f, z2 = 0.0f;
+    void reset() { z1 = z2 = 0.0f; }
+    float process (float x, float a) { z1 += a * (x - z1); z2 += a * (z1 - z2); return z2; }
+};
+
+// ---------------------------------------------------------------- Doubler (retardo modulado)
+class ModDelay
+{
+public:
+    void prepare (double sr, float baseMs, float depthMs, float rateHz, float phase0)
+    {
+        base = baseMs * 0.001f * (float) sr;
+        depth = depthMs * 0.001f * (float) sr;
+        inc = rateHz / (float) sr;
+        ph = phase0;
+        size = (int) (base + depth) + 8;
+        buf.assign ((size_t) size, 0.0f);
+        w = 0;
+    }
+    float process (float x)
+    {
+        buf[(size_t) w] = x;
+        const float d = base + depth * std::sin (kTwoPi * ph);
+        ph += inc;
+        if (ph >= 1.0f) ph -= 1.0f;
+        float pos = (float) w - d;
+        while (pos < 0.0f) pos += (float) size;
+        int i1 = (int) pos;
+        const float f = pos - (float) i1;
+        if (i1 >= size) i1 -= size;
+        const int i2 = (i1 + 1) % size;
+        if (++w >= size) w = 0;
+        return buf[(size_t) i1] + f * (buf[(size_t) i2] - buf[(size_t) i1]);
+    }
+private:
+    std::vector<float> buf;
+    float base = 1.0f, depth = 0.0f, inc = 0.0f, ph = 0.0f;
+    int size = 8, w = 0;
+};
+
+// ---------------------------------------------------------------- Delay ping-pong
+class StereoDelay
+{
+public:
+    void prepare (double s)
+    {
+        sr = s;
+        size = (int) (sr * 1.0) + 8;
+        bufL.assign ((size_t) size, 0.0f); bufR.assign ((size_t) size, 0.0f);
+        w = 0; lpL = lpR = 0.0f;
+        lpA = 1.0f - std::exp (-kTwoPi * 3000.0f / (float) sr);
+        cur = target = 0.25f * (float) sr;
+    }
+    void setTimeMs (float ms) { target = std::max (1.0f, std::min (ms * 0.001f * (float) sr, (float) (size - 4))); }
+    void process (float inL, float inR, float fb, float& wetL, float& wetR)
+    {
+        cur += (target - cur) * 0.0005f;
+        const float dL = read (bufL, cur), dR = read (bufR, cur);
+        lpL += lpA * (dL - lpL);
+        lpR += lpA * (dR - lpR);
+        bufL[(size_t) w] = 0.5f * (inL + inR) + fb * lpR;
+        bufR[(size_t) w] = lpL;
+        if (++w >= size) w = 0;
+        wetL = dL; wetR = dR;
+    }
+private:
+    float read (const std::vector<float>& b, float d) const
+    {
+        float pos = (float) w - d;
+        while (pos < 0.0f) pos += (float) size;
+        int i1 = (int) pos;
+        const float f = pos - (float) i1;
+        if (i1 >= size) i1 -= size;
+        const int i2 = (i1 + 1) % size;
+        return b[(size_t) i1] + f * (b[(size_t) i2] - b[(size_t) i1]);
+    }
+    std::vector<float> bufL, bufR;
+    double sr = 44100;
+    int size = 8, w = 0;
+    float cur = 1000, target = 1000, lpL = 0, lpR = 0, lpA = 0.3f;
+};
+
+// ---------------------------------------------------------------- Reverb FDN con RT60 y pre-delay
+class Reverb
+{
+public:
+    static constexpr int N = 8;
+
+    void prepare (double s)
+    {
+        sr = s;
+        static const int base[N] = { 1087, 1283, 1481, 1699, 1907, 2111, 2347, 2593 };
+        for (int i = 0; i < N; ++i)
+        {
+            len[i] = std::max (16, (int) std::lround (base[i] * sr / 44100.0));
+            line[i].assign ((size_t) len[i], 0.0f);
+            pos[i] = 0; lp[i] = 0.0f; g[i] = 0.9f;
+        }
+        pd.assign ((size_t) (0.25 * sr) + 2, 0.0f);
+        pdW = 0;
+        ap1.prepare (std::max (8, (int) std::lround (142 * sr / 44100.0)), 0.6f);
+        ap2.prepare (std::max (8, (int) std::lround (107 * sr / 44100.0)), 0.6f);
+        setParams (4.0f, 50.0f);
+    }
+
+    void setParams (float decaySec, float preMs)
+    {
+        decaySec = std::max (0.1f, decaySec);
+        float gm = 0.0f;
+        for (int i = 0; i < N; ++i)
+        {
+            g[i] = std::pow (10.0f, -3.0f * (float) len[i] / ((float) sr * decaySec * kRtComp));
+            gm += g[i];
+        }
+        gm /= (float) N;
+        outScale = kOut * std::pow (std::max (1.0f - gm * gm, 1.0e-4f), kLevelExp);
+        preSamples = std::max (0, std::min ((int) (preMs * 0.001f * (float) sr), (int) pd.size() - 1));
+    }
+
+    void process (float inL, float inR, float& oL, float& oR)
+    {
+        float x = 0.5f * (inL + inR);
+        pd[(size_t) pdW] = x;
+        int rp = pdW - preSamples;
+        if (rp < 0) rp += (int) pd.size();
+        x = pd[(size_t) rp];
+        if (++pdW >= (int) pd.size()) pdW = 0;
+        x = ap2.process (ap1.process (x));
+
+        float v[N];
+        float sum = 0.0f;
+        for (int i = 0; i < N; ++i)
+        {
+            const float d = line[i][(size_t) pos[i]];
+            lp[i] += damp * (d - lp[i]);
+            v[i] = lp[i] * g[i];
+            sum += v[i];
+        }
+        const float s2 = sum * (2.0f / (float) N);
+        for (int i = 0; i < N; ++i)
+        {
+            line[i][(size_t) pos[i]] = 0.5f * x + v[i] - s2;
+            if (++pos[i] >= len[i]) pos[i] = 0;
+        }
+        oL = (lp[0] - lp[2] + lp[4] - lp[6]) * outScale;
+        oR = (lp[1] - lp[3] + lp[5] - lp[7]) * outScale;
+    }
+
+    float kOut = 1.0f;
+    static constexpr float kRtComp = 1.2f;    // compensa el acortamiento por damping
+    static constexpr float kLevelExp = 0.2f;  // nivel casi constante vs decay
+
+private:
+    struct Allpass
+    {
+        void prepare (int n, float gain) { buf.assign ((size_t) n, 0.0f); p = 0; gg = gain; }
+        float process (float x)
+        {
+            const float dd = buf[(size_t) p];
+            const float vn = x + gg * dd;
+            buf[(size_t) p] = vn;
+            if (++p >= (int) buf.size()) p = 0;
+            return dd - gg * vn;
+        }
+        std::vector<float> buf; int p = 0; float gg = 0.6f;
+    };
+
+    double sr = 44100;
+    std::vector<float> line[N], pd;
+    int len[N], pos[N], pdW = 0, preSamples = 0;
+    float lp[N], g[N], outScale = 0.3f, damp = 0.7f;
+    Allpass ap1, ap2;
+};
+
+// ---------------------------------------------------------------- Limiter con lookahead
+class Limiter
+{
+public:
+    void prepare (double sr)
+    {
+        la = std::max (2, (int) (0.0015 * sr));
+        dl[0].assign ((size_t) la, 0.0f); dl[1].assign ((size_t) la, 0.0f);
+        ab.assign ((size_t) la + 1, 0.0f);
+        wp = 0; ap = 0; g = 1.0f;
+        atk = onePoleCoef (0.4f, sr); rel = onePoleCoef (80.0f, sr);
+    }
+    int latency() const { return la; }
+
+    void process (float& l, float& r, float ceil, bool active)
+    {
+        ab[(size_t) ap] = std::max (std::fabs (l), std::fabs (r));
+        if (++ap >= (int) ab.size()) ap = 0;
+        float peak = 0.0f;
+        for (float v : ab) peak = std::max (peak, v);
+
+        const float dlL = dl[0][(size_t) wp], dlR = dl[1][(size_t) wp];
+        dl[0][(size_t) wp] = l; dl[1][(size_t) wp] = r;
+        if (++wp >= la) wp = 0;
+
+        const float gt = (active && peak > ceil) ? ceil / peak : 1.0f;
+        g = gt < g ? gt + (g - gt) * atk : gt + (g - gt) * rel;
+
+        const float lim = active ? ceil : 4.0f;
+        l = std::max (-lim, std::min (lim, dlL * g));
+        r = std::max (-lim, std::min (lim, dlR * g));
+    }
+private:
+    std::vector<float> dl[2], ab;
+    int la = 66, wp = 0, ap = 0;
+    float g = 1.0f, atk = 0.0f, rel = 0.0f;
+};
+
+} // namespace vox
