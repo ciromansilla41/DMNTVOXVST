@@ -26,6 +26,10 @@ juce_add_plugin(VoxDmnt
     COPY_PLUGIN_AFTER_BUILD FALSE
     VST3_CATEGORIES Fx)
 
+juce_add_binary_data(VoxAssets SOURCES
+    assets/logo_big.jpg
+    assets/logo_small.jpg)
+
 target_sources(VoxDmnt PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginProcessor.h
@@ -41,6 +45,7 @@ target_compile_definitions(VoxDmnt PUBLIC
 
 target_link_libraries(VoxDmnt
     PRIVATE
+        VoxAssets
         juce::juce_audio_utils
     PUBLIC
         juce::juce_recommended_config_flags

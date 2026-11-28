@@ -1,29 +1,26 @@
-# VOX DMNT — cadena vocal completa (VST3, Windows 64 bits, FL Studio)
+# VOX DMNT — cadena vocal (VST3, Windows 64 bits, FL Studio)
 
-Un solo plugin con la cadena de 9 módulos, en este orden. Cada módulo tiene su botón de encendido (círculo arriba a la derecha).
+Un solo plugin con: AUTOTUNE → COMPRESOR → CHORUS → DELAY → REVERB → LIMITER, más Input / Output / Mix.
+Cada módulo se enciende y apaga con su LED (o con su pestaña arriba).
 
-| # | Módulo | Controles |
-|---|--------|-----------|
-| 1 | TUNE | Key, Scale (Chromatic/Major/Minor), Speed (0% suave … 100% efecto marcado), Amount, Shift (±12 st) |
-| 2 | GATE | Thresh, Release |
-| 3 | EQ | Low Cut, Mud (-9…0 dB @350 Hz), Air (shelf @10 kHz) |
-| 4 | COMP | Thresh, Ratio, Gain (makeup) |
-| 5 | DE-ESS | Freq, Amount |
-| 6 | DRIVE | Drive, Tone |
-| 7 | DOUBLE / DELAY | Double, Time, Feedback, Delay (mix) — delay ping-pong |
-| 8 | VERB | Decay (por defecto 4.11 s), Pre-Delay (51 ms), Mix (51%) |
-| 9 | LIMIT | Ceiling, Gain (empuja la señal hacia el limiter) |
+## Controles
+- **AUTOTUNE**: Mode (CLASSIC = tonalidad elegida · AUTO = aprende la tonalidad cantando · CHROMA = cualquier semitono), Key, Scale
+  (mayor, menor, pentatónica menor, pentatónica mayor), Retune Speed (ms; 1 ms = efecto duro), Flex-Tune (cuánto se corrige),
+  Humanize (deja respirar las notas largas y el vibrato), Shift (±12 st). El gráfico muestra tu tono y el corregido, y la nota objetivo.
+- **DELAY**: Time en compases según el tempo de FL (1/16, 1/8T, 1/8, 1/8D, 1/4, 1/4D, 1/2, 1 BAR), Feedback (las repeticiones se apagan), Mix.
+- **REVERB**: Size (0.5 a 10 s), Damp, Mix. Pre-delay fijo en 1/32 de negra (≈ 51 ms a 140 BPM).
+- **CHORUS**: Rate, Depth, Mix. **COMPRESOR**: Threshold, Ratio, Make Up. **LIMITER**: techo en -1 dB.
+- **Presets** (Default, Lil Uzi Vert, Travis Scott, Drake): aproximaciones de estilo, no las cadenas reales de esos artistas.
+  Cambian todo menos Key y Scale. Guardar/cargar tus propios presets con los íconos de disquete y carpeta (archivos .vdmnt).
+- Ventana redimensionable (arrastrando una esquina).
 
-- Latencia fija ≈ 21 ms (FL Studio la compensa solo). El detector de tono necesita voz limpia/monofónica.
-- Sin AVX2, runtime estático: apto para i5-3330 sin instalar nada extra. Uso de CPU medido en pruebas: ~3% de un núcleo moderno.
-- Para Tune con efecto "marcado": Speed 100%, elegí Key y Scale de tu beat.
+Latencia ≈ 21 ms (FL Studio la compensa). Sin AVX2, runtime estático: apto para un i5-3330.
 
-## Compilar (sin instalar nada en tu PC)
-1. Creá un repo en GitHub y subí todo el contenido de esta carpeta.
-2. Pestaña Actions → "Build VOX DMNT" → Run workflow (corre solo al subir).
-3. Descargá el artefacto `VOX-DMNT-VST3-Windows` (~5 min).
-4. Copiá `VOX DMNT.vst3` a `C:\Program Files\Common Files\VST3\`.
-5. FL Studio: Options > Manage plugins > Find installed plugins. Aparece en Plugin database > Installed > Effects.
+## Compilar (GitHub, sin instalar nada)
+1. Subí TODO el contenido de esta carpeta al repositorio (incluida `assets`, `Source` y `.github`).
+2. Pestaña Actions → "Build VOX DMNT (Windows VST3)" → Run workflow (corre solo al subir).
+3. Bajá el artefacto `VOX-DMNT-VST3-Windows` y copiá `VOX DMNT.vst3` a `C:\Program Files\Common Files\VST3\` (con FL cerrado).
+4. FL Studio: Options > Manage plugins > Find installed plugins.
 
-## Pruebas del DSP (opcional, Linux/Mac/Windows con g++)
+## Pruebas del DSP (opcional)
 `g++ -O2 -std=c++17 tests/test_dsp.cpp -o t && ./t`

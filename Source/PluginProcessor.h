@@ -32,7 +32,20 @@ public:
     void getStateInformation (juce::MemoryBlock& destData) override;
     void setStateInformation (const void* data, int sizeInBytes) override;
 
+    // Presets de fabrica (Key y Scale no se tocan salvo includeKey)
+    void applyPreset (int index, bool includeKey = false);
+
     juce::AudioProcessorValueTreeState apvts;
+
+    // ---- datos para la interfaz (escritos por el hilo de audio, leidos por el editor)
+    static constexpr int waveSize = 600;
+    std::atomic<float> wave[waveSize];
+    std::atomic<int>   wavePos { 0 };
+    std::atomic<float> uiDetected { -1.0f };   // tono detectado (MIDI) o -1
+    std::atomic<float> uiOutput   { -1.0f };   // tono corregido (MIDI) o -1
+    std::atomic<float> uiTarget   { -1.0f };   // nota objetivo (MIDI) o -1
+    std::atomic<int>   uiAutoKey  { -1 };      // tonalidad detectada (modo AUTO)
+    std::atomic<int>   uiAutoScale { 0 };
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
@@ -46,27 +59,26 @@ private:
     float P (int i) const { return raw[i]->load(); }
 
     double sr = 44100.0;
+    double bpm = 140.0;
+    int halfWindow = 882;
     std::atomic<float>* raw[vp::NUM_PARAMS] {};
 
-    // modulos
-    vox::PitchShifter shifter[2];
-    vox::PitchDetector detector;
-    vox::Gate gate;
-    vox::Biquad hp[2], mud[2], air[2];
+    vox::AutoTune tune;
+    vox::Biquad hp[2];
     vox::Compressor comp;
-    vox::DeEsser deess;
-    vox::TiltLowpass toneLp[2];
-    vox::ModDelay voices[2][2];
+    vox::Chorus chorus;
     vox::StereoDelay delay;
     vox::Reverb reverb;
     vox::Limiter limiter;
 
-    // estado de afinacion
-    float corrTarget = 0.0f, corrSm = 0.0f, shiftSm = 0.0f;
-    int unvoicedHops = 0;
+    std::vector<float> dryRing[2];
+    int dryW = 0;
 
-    Smooth blend[vp::numModules];
-    Smooth sDrive, sDouble, sDlyMix, sVerbMix, sLimGain;
+    Smooth bAt, bComp, bCho, bDly, bVerb, bLim;
+    Smooth sChoMix, sDlyMix, sVerbMix, sMix, sIn, sOut;
+
+    float wavePeak = 0.0f;
+    int waveCount = 0, waveStep = 490;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (VoxDmntProcessor)
 };
