@@ -20,8 +20,8 @@ namespace
     {
         const juce::String u (unit);
         if (u == "%")  return juce::String (juce::roundToInt (v * 100.0)) + " %";
-        if (u == "ms") return juce::String (juce::roundToInt (v)) + " ms";
-        if (u == "Hz") return juce::String (v, 2) + " Hz";
+        if (u == "ms") return (v < 10.0 ? juce::String (v, 1) : juce::String (juce::roundToInt (v))) + " ms";
+        if (u == "Hz") return v >= 1000.0 ? juce::String (v / 1000.0, 2) + " kHz" : (v < 10.0 ? juce::String (v, 2) : juce::String (juce::roundToInt (v))) + " Hz";
         if (u == "dB") return juce::String (v, 1) + " dB";
         if (u == "st") return juce::String (v, 1) + " st";
         if (u == ":1") return juce::String (v, 1) + ":1";
@@ -304,16 +304,17 @@ public:
         combos[vp::MODE].onChange = [this] { syncMode(); };
         syncMode();
 
-        // pestanas: encienden/apagan cada modulo (mismo parametro que el LED)
-        const int tabParam[5] = { vp::AT_ON, vp::CHO_ON, vp::DLY_ON, vp::COMP_ON, vp::VERB_ON };
-        const char* tabNames[5] = { "AUTOTUNE", "CHORUS", "DELAY", "COMPRESOR", "REVERB" };
-        for (int i = 0; i < 5; ++i)
+        // pestanas: cambian la pagina del panel izquierdo
+        const char* tabNames[4] = { "AUTOTUNE", "CLEAN", "EQ", "DYNAMICS" };
+        for (int i = 0; i < 4; ++i)
         {
             tabs[i].setComponentID ("tab");
             tabs[i].setButtonText (tabNames[i]);
+            tabs[i].setRadioGroupId (1002);
+            tabs[i].onClick = [this, i] { if (tabs[i].getToggleState()) setPage (i); };
             addAndMakeVisible (tabs[i]);
-            tabAtt[i] = std::make_unique<APVTS::ButtonAttachment> (proc.apvts, vp::defs[tabParam[i]].id, tabs[i]);
         }
+        tabs[0].setToggleState (true, juce::dontSendNotification);
 
         // presets
         for (int i = 0; i < vp::numPresets; ++i)
@@ -329,6 +330,7 @@ public:
 
         for (auto& v : histDet) v = -1.0f;
         for (auto& v : histOut) v = -1.0f;
+        setPage (0);
         resized();   // el contenedor ya tiene su tamano final: hay que colocar los controles a mano
         startTimerHz (30);
     }
@@ -347,9 +349,8 @@ public:
                 combos[i].setBounds (comboRect[i]);
         }
         for (int i = 0; i < 3; ++i) modeBtn[i].setBounds (63, 355 + i * 53, 132, 44);
-        const juce::Rectangle<int> tabRects[5] = { { 357, 42, 124, 48 }, { 492, 42, 116, 48 }, { 617, 42, 105, 48 },
-                                                  { 728, 42, 152, 48 }, { 886, 42, 114, 48 } };
-        for (int i = 0; i < 5; ++i) tabs[i].setBounds (tabRects[i]);
+        const juce::Rectangle<int> tabRects[4] = { { 357, 42, 150, 48 }, { 519, 42, 150, 48 }, { 681, 42, 150, 48 }, { 843, 42, 150, 48 } };
+        for (int i = 0; i < 4; ++i) tabs[i].setBounds (tabRects[i]);
         gearBtn.setBounds (1050, 44, 44, 44);
         presetBox.setBounds (1115, 44, 155, 44);
         saveBtn.setBounds (1283, 44, 44, 44);
@@ -374,34 +375,51 @@ public:
         // paneles
         drawPanel (g, { 28.0f, 246.0f, 892.0f, 478.0f }, 24.0f);
         for (int i = 0; i < 4; ++i) drawPanel (g, rightPanel[i], 22.0f);
-        panelTitle (g, { 46.0f, 254.0f, 850.0f, 36.0f }, "AUTOTUNE", { 77.0f, 272.0f });
-        const char* titles[4] = { "CHORUS", "DELAY", "COMPRESOR", "REVERB" };
+        const char* pageTitles[4] = { "AUTOTUNE", "CLEAN", "EQ + AIR", "DYNAMICS" };
+        panelTitle (g, { 46.0f, 254.0f, 850.0f, 36.0f }, pageTitles[page], { 77.0f, 272.0f });
+        const char* titles[4] = { "DOUBLER", "CHORUS", "DELAY", "REVERB" };
         for (int i = 0; i < 4; ++i)
             panelTitle (g, { rightPanel[i].getX() + 14.0f, rightPanel[i].getY() + 8.0f, rightPanel[i].getWidth() - 28.0f, 34.0f },
                         titles[i], { rightPanel[i].getX() + 30.0f, rightPanel[i].getY() + 25.0f });
 
-        // MODE / KEY / SCALE
-        insetBox (g, { 50.0f, 312.0f, 160.0f, 200.0f }, 12.0f);
-        insetBox (g, { 218.0f, 312.0f, 164.0f, 200.0f }, 12.0f);
-        g.setColour (juce::Colours::white);
-        g.setFont (uiFont (22.0f));
-        g.drawText ("MODE",  50, 318, 160, 28, juce::Justification::centred);
-        g.drawText ("KEY",   218, 318, 164, 28, juce::Justification::centred);
-        g.drawText ("SCALE", 218, 419, 164, 28, juce::Justification::centred);
+        if (page == 0)
+        {
+            // MODE / KEY / SCALE
+            insetBox (g, { 50.0f, 312.0f, 160.0f, 200.0f }, 12.0f);
+            insetBox (g, { 218.0f, 312.0f, 164.0f, 200.0f }, 12.0f);
+            g.setColour (juce::Colours::white);
+            g.setFont (uiFont (22.0f));
+            g.drawText ("MODE",  50, 318, 160, 28, juce::Justification::centred);
+            g.drawText ("KEY",   218, 318, 164, 28, juce::Justification::centred);
+            g.drawText ("SCALE", 218, 419, 164, 28, juce::Justification::centred);
 
-        // grafico de tono
-        paintGraph (g, graphRect);
+            // grafico de tono
+            paintGraph (g, graphRect);
 
-        // fila de perillas del autotune
-        insetBox (g, { 45.0f, 528.0f, 860.0f, 186.0f }, 14.0f);
+            // fila de perillas del autotune
+            insetBox (g, { 45.0f, 528.0f, 860.0f, 186.0f }, 14.0f);
+        }
+        else
+        {
+            for (const auto& gr : pageGroups[page])
+            {
+                insetBox (g, gr.r, 14.0f);
+                g.setColour (juce::Colours::white);
+                g.setFont (uiFont (23.0f, juce::Font::bold | juce::Font::italic));
+                g.drawText (gr.title, gr.r.withHeight (44.0f).withTrimmedLeft (gr.on >= 0 ? 52.0f : 18.0f), juce::Justification::centredLeft);
+                g.setColour (juce::Colour (0xff3a0e0e));
+                g.fillRect (gr.r.getX() + 12.0f, gr.r.getY() + 44.0f, gr.r.getWidth() - 24.0f, 1.0f);
+            }
+        }
 
         // nombres y valores de las perillas
         g.setFont (uiFont (19.0f));
         for (int i = 0; i < vp::NUM_PARAMS; ++i)
         {
             if (vp::defs[i].kind != vp::Knob && vp::defs[i].kind != vp::Stepped) continue;
+            if (! knobs[i].isVisible()) continue;
             g.setColour (juce::Colours::white);
-            g.setFont (uiFont (vp::defs[i].kind == vp::Knob && i >= vp::IN_GAIN ? 22.0f : 19.0f));
+            g.setFont (uiFont (vp::defs[i].kind == vp::Knob && i >= vp::IN_GAIN && i <= vp::MIX ? 22.0f : 19.0f));
             g.drawText (juce::String (vp::defs[i].name).toUpperCase(), nameRect[i], juce::Justification::centred);
             paintValue (g, i);
         }
@@ -433,18 +451,58 @@ private:
     // ------------------------------------------------------------ geometria (en unidades de diseno)
     void buildLayout()
     {
-        // autotune
+        for (int& p : pageOf) p = -1;
+
+        // ---- pagina 0: autotune
         const float atX[4] = { 193.0f, 405.0f, 603.0f, 797.0f };
         const int atP[4] = { vp::RETUNE, vp::FLEX, vp::HUMAN, vp::SHIFT };
         for (int k = 0; k < 4; ++k)
+        {
             placeKnob (atP[k], atX[k], 622.0f, 116.0f, { atX[k] - 100.0f, 540.0f, 200.0f, 26.0f },
                        { atX[k] - 58.0f, 678.0f, 116.0f, 34.0f });
+            pageOf[atP[k]] = 0;
+        }
+        toggleRect[vp::AT_ON] = { 28 + 35 - 14, 272 - 14, 28, 28 };
+        comboRect[vp::KEY]   = { 229, 353, 136, 48 };
+        comboRect[vp::SCALE] = { 229, 455, 136, 48 };
+        pageOf[vp::AT_ON] = pageOf[vp::KEY] = pageOf[vp::SCALE] = 0;
 
-        // columna derecha
+        // ---- paginas 1..3: grupos de perillas
+        auto group = [this] (int pg, const char* title, int onParam, juce::Rectangle<float> r, std::vector<int> ks)
+        {
+            pageGroups[pg].push_back ({ title, onParam, r, ks });
+            if (onParam >= 0)
+            {
+                toggleRect[onParam] = { (int) r.getX() + 12, (int) r.getY() + 8, 28, 28 };
+                pageOf[onParam] = pg;
+            }
+            const float bodyY = r.getY() + 46.0f, bodyH = r.getHeight() - 46.0f;
+            const float slot = r.getWidth() / (float) ks.size();
+            const float d = juce::jmin (104.0f, bodyH - 70.0f, slot - 28.0f);
+            const float contentH = d + 4.0f + 26.0f + 4.0f + 32.0f;
+            const float top = bodyY + (bodyH - contentH) * 0.5f;
+            for (size_t k = 0; k < ks.size(); ++k)
+            {
+                const float cx = r.getX() + slot * ((float) k + 0.5f);
+                placeKnob (ks[k], cx, top + d * 0.5f, d,
+                           { cx - slot * 0.5f + 4.0f, top + d + 4.0f, slot - 8.0f, 26.0f },
+                           { cx - 54.0f, top + d + 34.0f, 108.0f, 32.0f });
+                pageOf[ks[k]] = pg;
+            }
+        };
+        group (1, "NOISE REMOVER", vp::NR_ON, { 46.0f, 300.0f, 276.0f, 412.0f }, { vp::NR_AMT, vp::NR_SENS });
+        group (1, "R-VOX",         vp::RV_ON, { 336.0f, 300.0f, 276.0f, 412.0f }, { vp::RV_COMP, vp::RV_GATE });
+        group (1, "DE-ESSER",      vp::DS_ON, { 626.0f, 300.0f, 276.0f, 412.0f }, { vp::DS_FREQ, vp::DS_AMT });
+        group (2, "EQ",            vp::EQ_ON, { 46.0f, 300.0f, 566.0f, 412.0f }, { vp::EQ_HPF, vp::EQ_LOW, vp::EQ_MUD, vp::EQ_PRES });
+        group (2, "AIR / FRESH",   vp::AIR_ON, { 626.0f, 300.0f, 276.0f, 412.0f }, { vp::AIR_AMT, vp::AIR_FRESH });
+        group (3, "COMPRESSOR",    vp::COMP_ON, { 46.0f, 300.0f, 856.0f, 204.0f }, { vp::COMP_THR, vp::COMP_RATIO, vp::COMP_ATK, vp::COMP_REL, vp::COMP_GAIN, vp::COMP_MIX });
+        group (3, "LIMITER",       -1,          { 46.0f, 512.0f, 856.0f, 202.0f }, { vp::LIM_GAIN, vp::LIM_CEIL });
+
+        // ---- columna derecha
         const float py[4] = { 246.0f, 452.0f, 650.0f, 842.0f }, ph[4] = { 198.0f, 190.0f, 184.0f, 170.0f };
-        const int pp[4][3] = { { vp::CHO_RATE, vp::CHO_DEPTH, vp::CHO_MIX }, { vp::DLY_TIME, vp::DLY_FB, vp::DLY_MIX },
-                               { vp::COMP_THR, vp::COMP_RATIO, vp::COMP_GAIN }, { vp::VERB_SIZE, vp::VERB_DAMP, vp::VERB_MIX } };
-        const int onP[4] = { vp::CHO_ON, vp::DLY_ON, vp::COMP_ON, vp::VERB_ON };
+        const int pp[4][3] = { { vp::DBL_SPREAD, vp::DBL_WIDTH, vp::DBL_MIX }, { vp::CHO_RATE, vp::CHO_DEPTH, vp::CHO_MIX },
+                               { vp::DLY_TIME, vp::DLY_FB, vp::DLY_MIX }, { vp::VERB_SIZE, vp::VERB_DAMP, vp::VERB_MIX } };
+        const int onP[4] = { vp::DBL_ON, vp::CHO_ON, vp::DLY_ON, vp::VERB_ON };
         const float cx[3] = { 1037.0f, 1167.0f, 1293.0f };
         for (int m = 0; m < 4; ++m)
         {
@@ -455,20 +513,34 @@ private:
                            { cx[k] - 62.0f, py[m] + 0.76f * ph[m] - 13.0f, 124.0f, 26.0f },
                            { cx[k] - 52.0f, py[m] + 0.88f * ph[m] - 13.0f, 104.0f, 26.0f });
         }
-        toggleRect[vp::AT_ON] = { 28 + 35 - 14, 272 - 14, 28, 28 };
 
-        // barra inferior
+        // ---- barra inferior
         placeKnob (vp::IN_GAIN,  188.0f, 1050.0f, 70.0f, juce::Rectangle<float>(), { 228.0f, 1032.0f, 102.0f, 36.0f });
         placeKnob (vp::OUT_GAIN, 519.0f, 1049.0f, 70.0f, juce::Rectangle<float>(), { 560.0f, 1031.0f, 102.0f, 36.0f });
         placeKnob (vp::MIX,      826.0f, 1049.0f, 70.0f, juce::Rectangle<float>(), { 882.0f, 1031.0f, 88.0f, 36.0f });
         nameRect[vp::IN_GAIN] = nameRect[vp::OUT_GAIN] = nameRect[vp::MIX] = {};   // se dibujan a la izquierda
         toggleRect[vp::LIM_ON] = { 1167, 1038, 141, 42 };
 
-        comboRect[vp::KEY]   = { 229, 353, 136, 48 };
-        comboRect[vp::SCALE] = { 229, 455, 136, 48 };
-
         graphRect = { 394.0f, 313.0f, 508.0f, 194.0f };
         waveRect  = { 42.0f, 138.0f, 1320.0f, 88.0f };
+    }
+
+    void setPage (int p)
+    {
+        page = juce::jlimit (0, 3, p);
+        for (int i = 0; i < vp::NUM_PARAMS; ++i)
+        {
+            const bool vis = pageOf[i] < 0 || pageOf[i] == page;
+            switch (vp::defs[i].kind)
+            {
+                case vp::Knob: case vp::Stepped: knobs[i].setVisible (vis); break;
+                case vp::Toggle:                 toggles[i].setVisible (vis); break;
+                case vp::Choice:                 combos[i].setVisible (vis); break;
+                case vp::Radio:                  break;
+            }
+        }
+        for (int i = 0; i < 3; ++i) modeBtn[i].setVisible (page == 0);
+        repaint();
     }
 
     void placeKnob (int param, float cx, float cy, float d, juce::Rectangle<float> name, juce::Rectangle<float> value)
@@ -633,10 +705,10 @@ private:
         }
         noteLabel = nl; autoLabel = al;
 
-        repaint (graphRect.toNearestInt());
+        if (page == 0) repaint (graphRect.toNearestInt());
         repaint (waveRect.toNearestInt());
         for (int i = 0; i < vp::NUM_PARAMS; ++i)
-            if (vp::defs[i].kind == vp::Knob || vp::defs[i].kind == vp::Stepped)
+            if ((vp::defs[i].kind == vp::Knob || vp::defs[i].kind == vp::Stepped) && knobs[i].isVisible())
             {
                 const juce::String t = valueText (i);
                 if (t != lastText[i]) { lastText[i] = t; repaint (valueRect[i].toNearestInt()); }
@@ -689,7 +761,7 @@ private:
             if (r == 1) { proc.applyPreset (0, true); presetBox.setSelectedId (1, juce::dontSendNotification); }
             else if (r == 2)
                 juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "VOX DMNT",
-                    "Vocal chain: Autotune, Compressor, Chorus, Delay, Reverb, Limiter.\nDelay time follows the host tempo.");
+                    "Vocal chain: Noise Remover, Autotune, R-Vox, EQ, Compressor, De-Esser, Air, Doubler, Chorus, Delay, Reverb, Limiter.\nDelay time follows the host tempo.");
         });
     }
 
@@ -711,8 +783,12 @@ private:
     juce::Rectangle<int> toggleRect[vp::NUM_PARAMS], comboRect[vp::NUM_PARAMS];
     juce::Rectangle<float> rightPanel[4], graphRect, waveRect;
 
-    juce::ToggleButton modeBtn[3], tabs[5];
-    std::unique_ptr<APVTS::ButtonAttachment> tabAtt[5];
+    struct Group { const char* title; int on; juce::Rectangle<float> r; std::vector<int> knobs; };
+    std::vector<Group> pageGroups[4];
+    int pageOf[vp::NUM_PARAMS];
+    int page = 0;
+
+    juce::ToggleButton modeBtn[3], tabs[4];
     juce::ComboBox presetBox;
     IconButton gearBtn { IconButton::Gear }, saveBtn { IconButton::Save }, loadBtn { IconButton::Load };
     std::unique_ptr<juce::FileChooser> chooser;

@@ -36,7 +36,8 @@ target_sources(VoxDmnt PRIVATE
     Source/PluginEditor.cpp
     Source/PluginEditor.h
     Source/Params.h
-    Source/Dsp.h)
+    Source/Dsp.h
+    Source/DspFx.h)
 
 target_compile_definitions(VoxDmnt PUBLIC
     JUCE_WEB_BROWSER=0

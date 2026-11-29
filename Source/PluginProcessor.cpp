@@ -79,31 +79,36 @@ void VoxDmntProcessor::prepareToPlay (double sampleRate, int)
 {
     sr = sampleRate;
 
-    const int window = 2 * (int) std::lround (sr * 0.020);   // ~40 ms, par
+    const int window = 2 * (int) std::lround (sr * 0.017);   // ~34 ms, par
     halfWindow = window / 2;
 
+    nr.prepare (sr);
     tune.prepare (sr, window);
+    rvox.prepare (sr);
+    eq.prepare (sr);
     comp.prepare (sr);
+    deess.prepare (sr);
+    air.prepare (sr);
+    dbl.prepare (sr);
     chorus.prepare (sr);
     delay.prepare (sr);
     reverb.prepare (sr);
     limiter.prepare (sr);
+
+    dryDelay = nr.latency() + halfWindow;
     for (int c = 0; c < 2; ++c)
-    {
-        hp[c].reset();
-        dryRing[c].assign ((size_t) halfWindow + 4, 0.0f);
-    }
+        dryRing[c].assign ((size_t) dryDelay + 4, 0.0f);
     dryW = 0;
 
-    setLatencySamples (halfWindow + limiter.latency());
+    setLatencySamples (dryDelay + limiter.latency());
 
-    const float flags[6] = { P (AT_ON), P (COMP_ON), P (CHO_ON), P (DLY_ON), P (VERB_ON), P (LIM_ON) };
-    Smooth* bl[6] = { &bAt, &bComp, &bCho, &bDly, &bVerb, &bLim };
-    for (int m = 0; m < 6; ++m) bl[m]->v = flags[m] > 0.5f ? 1.0f : 0.0f;
+    const int flags[NUM_B] = { RV_ON, EQ_ON, COMP_ON, DS_ON, AIR_ON, DBL_ON, CHO_ON, DLY_ON, VERB_ON };
+    for (int m = 0; m < NUM_B; ++m) bl[m].v = P (flags[m]) > 0.5f ? 1.0f : 0.0f;
 
-    sChoMix.v = P (CHO_MIX);  sDlyMix.v = P (DLY_MIX);  sVerbMix.v = P (VERB_MIX);  sMix.v = P (MIX);
+    sDblMix.v = P (DBL_MIX);  sChoMix.v = P (CHO_MIX);  sDlyMix.v = P (DLY_MIX);  sVerbMix.v = P (VERB_MIX);  sMix.v = P (MIX);
     sIn.v  = vox::dbToLin (P (IN_GAIN));
     sOut.v = vox::dbToLin (P (OUT_GAIN));
+    sLimGain.v = P (LIM_ON) > 0.5f ? vox::dbToLin (P (LIM_GAIN)) : 1.0f;
 
     waveStep = std::max (1, (int) (sr / 90.0));
     waveCount = 0; wavePeak = 0.0f;
@@ -128,16 +133,19 @@ void VoxDmntProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     const float quarterSec = (float) (60.0 / bpm);
 
     // ---- parametros del bloque
-    const bool onAt   = P (AT_ON)   > 0.5f, onComp = P (COMP_ON) > 0.5f, onCho = P (CHO_ON) > 0.5f;
-    const bool onDly  = P (DLY_ON)  > 0.5f, onVerb = P (VERB_ON) > 0.5f, onLim = P (LIM_ON) > 0.5f;
+    const bool on[NUM_B] = { P (RV_ON) > 0.5f, P (EQ_ON) > 0.5f, P (COMP_ON) > 0.5f, P (DS_ON) > 0.5f, P (AIR_ON) > 0.5f,
+                             P (DBL_ON) > 0.5f, P (CHO_ON) > 0.5f, P (DLY_ON) > 0.5f, P (VERB_ON) > 0.5f };
+    const bool onLim = P (LIM_ON) > 0.5f;
 
-    tune.setParams (onAt, (int) P (MODE), (int) P (KEY), (int) P (SCALE),
+    nr.set (P (NR_ON) > 0.5f ? P (NR_AMT) : 0.0f, P (NR_SENS));
+    tune.setParams (P (AT_ON) > 0.5f, (int) P (MODE), (int) P (KEY), (int) P (SCALE),
                     P (RETUNE), P (FLEX), P (HUMAN), P (SHIFT));
-
-    for (int c = 0; c < 2; ++c)
-        hp[c].setHighpass (sr, 70.0f);
-
-    comp.set (P (COMP_THR), P (COMP_RATIO), P (COMP_GAIN));
+    rvox.set (P (RV_COMP), P (RV_GATE));
+    eq.set (P (EQ_HPF), P (EQ_LOW), P (EQ_MUD), P (EQ_PRES));
+    comp.set (P (COMP_THR), P (COMP_RATIO), P (COMP_GAIN), P (COMP_ATK), P (COMP_REL), P (COMP_MIX));
+    deess.set (P (DS_FREQ), P (DS_AMT));
+    air.set (P (AIR_AMT), P (AIR_FRESH));
+    dbl.set (P (DBL_SPREAD), P (DBL_WIDTH));
     chorus.set (P (CHO_RATE), 0.5f + 7.5f * P (CHO_DEPTH));
 
     float delayMs = vp::delayQuarters[juce::jlimit (0, 7, (int) P (DLY_TIME))] * quarterSec * 1000.0f;
@@ -147,18 +155,19 @@ void VoxDmntProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 
     reverb.setDamp (P (VERB_DAMP));
     reverb.setParams (juce::jlimit (0.3f, 10.0f, 0.5f * std::pow (20.0f, P (VERB_SIZE))),
-                      0.125f * quarterSec * 1000.0f);   // pre-delay fijo: 1/32 de negra
+                      0.125f * quarterSec * 1000.0f);   // pre-delay: 1/32 de negra
 
-    const float ceilLin = vox::dbToLin (-1.0f);
+    const float ceilLin = vox::dbToLin (juce::jlimit (-6.0f, -0.1f, P (LIM_CEIL)));
+    const float limGainT = onLim ? vox::dbToLin (P (LIM_GAIN)) : 1.0f;
     const float blendC  = 1.0f - vox::onePoleCoef (10.0f, sr);
     const float paramC  = 1.0f - vox::onePoleCoef (30.0f, sr);
-    const float choMixT = P (CHO_MIX), dlyMixT = P (DLY_MIX), verbMixT = P (VERB_MIX), mixT = P (MIX);
+    const float dblMixT = P (DBL_MIX), choMixT = P (CHO_MIX), dlyMixT = P (DLY_MIX), verbMixT = P (VERB_MIX), mixT = P (MIX);
     const float inT = vox::dbToLin (P (IN_GAIN)), outT = vox::dbToLin (P (OUT_GAIN));
     const int ringSize = (int) dryRing[0].size();
 
-    auto blendIn = [&] (Smooth& b, bool on, float& l, float& r, float pl, float pr)
+    auto blendIn = [&] (int m, float& l, float& r, float pl, float pr)
     {
-        const float k = b.next (on ? 1.0f : 0.0f, blendC);
+        const float k = bl[m].next (on[m] ? 1.0f : 0.0f, blendC);
         l += k * (pl - l);
         r += k * (pr - r);
     };
@@ -167,62 +176,80 @@ void VoxDmntProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     {
         const float gIn = sIn.next (inT, paramC);
 
-        // ---- entrada: ganancia + corte de graves (70 Hz)
-        float l = hp[0].process (data[0][i] * gIn);
-        float r = hp[1].process (data[1][i] * gIn);
+        float l = data[0][i] * gIn;
+        float r = data[1][i] * gIn;
 
-        // senal seca alineada con la latencia del AutoTune
-        const int rd = (dryW - halfWindow + ringSize) % ringSize;
+        // senal seca alineada con la latencia de NR + AutoTune
+        const int rd = (dryW - dryDelay + ringSize) % ringSize;
         dryRing[0][(size_t) dryW] = l;
         dryRing[1][(size_t) dryW] = r;
         const float dryL = dryRing[0][(size_t) rd], dryR = dryRing[1][(size_t) rd];
         if (++dryW >= ringSize) dryW = 0;
 
-        // ---- 1) AUTOTUNE (siempre en la cadena: la latencia es constante)
+        // ---- 1) QUITARUIDO (siempre en la cadena: la latencia es constante)
+        nr.process (l, r, l, r);
+
+        // ---- 2) AUTOTUNE
         tune.process (l, r, l, r);
-        (void) bAt;
 
-        // ---- 2) COMPRESOR
-        { float pl = l, pr = r; comp.process (pl, pr); blendIn (bComp, onComp, l, r, pl, pr); }
+        // ---- 3) R-VOX (compresor de una perilla + gate)
+        { float pl = l, pr = r; rvox.process (pl, pr); blendIn (B_RV, l, r, pl, pr); }
 
-        // ---- 3) CHORUS
+        // ---- 4) EQ (corte de graves, graves, cuerpo, presencia)
+        { float pl = l, pr = r; eq.process (pl, pr); blendIn (B_EQ, l, r, pl, pr); }
+
+        // ---- 5) COMPRESOR
+        { float pl = l, pr = r; comp.process (pl, pr); blendIn (B_COMP, l, r, pl, pr); }
+
+        // ---- 6) DE-ESSER
+        { float pl = l, pr = r; deess.process (pl, pr); blendIn (B_DS, l, r, pl, pr); }
+
+        // ---- 7) AIR + FRESH
+        { float pl = l, pr = r; air.process (pl, pr); blendIn (B_AIR, l, r, pl, pr); }
+
+        // ---- 8) DOUBLER
+        {
+            const float m = sDblMix.next (dblMixT, paramC);
+            float pl, pr;
+            dbl.process (l, r, m, pl, pr);
+            blendIn (B_DBL, l, r, pl, pr);
+        }
+
+        // ---- 9) CHORUS
         {
             const float m = sChoMix.next (choMixT, paramC);
             float pl, pr;
             chorus.process (l, r, m, pl, pr);
-            blendIn (bCho, onCho, l, r, pl, pr);
+            blendIn (B_CHO, l, r, pl, pr);
         }
 
-        // ---- 4) DELAY (ping-pong, repeticiones que se apagan con el feedback)
+        // ---- 10) DELAY (ping-pong, repeticiones que se apagan con el feedback)
         {
             const float m = sDlyMix.next (dlyMixT, paramC);
             float wl = 0.0f, wr = 0.0f;
             delay.process (l, r, dlyFb, wl, wr);
-            blendIn (bDly, onDly, l, r, l + m * wl, r + m * wr);
+            blendIn (B_DLY, l, r, l + m * wl, r + m * wr);
         }
 
-        // ---- 5) REVERB (envio: voz + cola)
+        // ---- 11) REVERB (envio: voz + cola)
         {
             const float m = sVerbMix.next (verbMixT, paramC);
             float vl = 0.0f, vr = 0.0f;
             reverb.process (l, r, vl, vr);
-            blendIn (bVerb, onVerb, l, r, l + 0.5f * m * vl, r + 0.5f * m * vr);
+            blendIn (B_VERB, l, r, l + 0.5f * m * vl, r + 0.5f * m * vr);
         }
 
         // ---- mezcla global seco/mojado + salida
         {
             const float mx = sMix.next (mixT, paramC);
             const float go = sOut.next (outT, paramC);
-            l = (dryL * (1.0f - mx) + l * mx) * go;
-            r = (dryR * (1.0f - mx) + r * mx) * go;
+            const float gl = sLimGain.next (limGainT, paramC);
+            l = (dryL * (1.0f - mx) + l * mx) * go * gl;
+            r = (dryR * (1.0f - mx) + r * mx) * go * gl;
         }
 
-        // ---- 6) LIMITER (techo -1 dB)
-        {
-            const float k = bLim.next (onLim ? 1.0f : 0.0f, blendC);
-            (void) k;
-            limiter.process (l, r, ceilLin, onLim);
-        }
+        // ---- 12) LIMITER
+        limiter.process (l, r, ceilLin, onLim);
 
         if (! std::isfinite (l)) l = 0.0f;
         if (! std::isfinite (r)) r = 0.0f;

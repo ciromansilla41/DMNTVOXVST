@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "Dsp.h"
+#include "DspFx.h"
 #include "Params.h"
 
 class VoxDmntProcessor : public juce::AudioProcessor
@@ -60,22 +61,29 @@ private:
 
     double sr = 44100.0;
     double bpm = 140.0;
-    int halfWindow = 882;
+    int halfWindow = 750;
     std::atomic<float>* raw[vp::NUM_PARAMS] {};
 
+    // cadena: NR -> TUNE -> R-VOX -> EQ -> COMP -> DE-ESS -> AIR -> DOUBLER -> CHORUS -> DELAY -> REVERB -> MIX -> LIMITER
+    vox::NoiseRemover nr;
     vox::AutoTune tune;
-    vox::Biquad hp[2];
+    vox::RVox rvox;
+    vox::Eq4 eq;
     vox::Compressor comp;
+    vox::DeEsser deess;
+    vox::Air air;
+    vox::Doubler dbl;
     vox::Chorus chorus;
     vox::StereoDelay delay;
     vox::Reverb reverb;
     vox::Limiter limiter;
 
     std::vector<float> dryRing[2];
-    int dryW = 0;
+    int dryW = 0, dryDelay = 0;
 
-    Smooth bAt, bComp, bCho, bDly, bVerb, bLim;
-    Smooth sChoMix, sDlyMix, sVerbMix, sMix, sIn, sOut;
+    enum { B_RV, B_EQ, B_COMP, B_DS, B_AIR, B_DBL, B_CHO, B_DLY, B_VERB, NUM_B };
+    Smooth bl[NUM_B];
+    Smooth sDblMix, sChoMix, sDlyMix, sVerbMix, sMix, sIn, sOut, sLimGain;
 
     float wavePeak = 0.0f;
     int waveCount = 0, waveStep = 490;

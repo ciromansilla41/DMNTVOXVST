@@ -1,20 +1,24 @@
-# VOX DMNT — cadena vocal (VST3, Windows 64 bits, FL Studio)
+# VOX DMNT v4 — cadena vocal completa (VST3, Windows 64 bits, FL Studio)
 
-Un solo plugin con: AUTOTUNE → COMPRESOR → CHORUS → DELAY → REVERB → LIMITER, más Input / Output / Mix.
-Cada módulo se enciende y apaga con su LED (o con su pestaña arriba).
+Un solo plugin con esta cadena, en este orden:
+**Noise Remover → Autotune → R-Vox → EQ → Compresor → De-Esser → Air/Fresh → Doubler → Chorus → Delay → Reverb → Mix → Limiter**.
+Cada módulo se enciende/apaga con su LED. Pestañas: AUTOTUNE | CLEAN | EQ | DYNAMICS. A la derecha: DOUBLER, CHORUS, DELAY, REVERB.
 
-## Controles
-- **AUTOTUNE**: Mode (CLASSIC = tonalidad elegida · AUTO = aprende la tonalidad cantando · CHROMA = cualquier semitono), Key, Scale
-  (mayor, menor, pentatónica menor, pentatónica mayor), Retune Speed (ms; 1 ms = efecto duro), Flex-Tune (cuánto se corrige),
-  Humanize (deja respirar las notas largas y el vibrato), Shift (±12 st). El gráfico muestra tu tono y el corregido, y la nota objetivo.
-- **DELAY**: Time en compases según el tempo de FL (1/16, 1/8T, 1/8, 1/8D, 1/4, 1/4D, 1/2, 1 BAR), Feedback (las repeticiones se apagan), Mix.
-- **REVERB**: Size (0.5 a 10 s), Damp, Mix. Pre-delay fijo en 1/32 de negra (≈ 51 ms a 140 BPM).
-- **CHORUS**: Rate, Depth, Mix. **COMPRESOR**: Threshold, Ratio, Make Up. **LIMITER**: techo en -1 dB.
-- **Presets** (Default, Lil Uzi Vert, Travis Scott, Drake): aproximaciones de estilo, no las cadenas reales de esos artistas.
-  Cambian todo menos Key y Scale. Guardar/cargar tus propios presets con los íconos de disquete y carpeta (archivos .vdmnt).
-- Ventana redimensionable (arrastrando una esquina).
+## Qué hace cada módulo
+- **Noise Remover**: quita ruido de fondo (soplido, ventilador, cuarto) con análisis espectral; Reduction y Sensitivity.
+- **Autotune**: Mode (CLASSIC / AUTO / CHROMA), Key, Scale, Retune Speed, Flex-Tune, Humanize, Shift. Gráfico de tono.
+- **R-Vox**: compresor + gate de una perilla cada uno (Comp / Gate), al estilo R-Vox.
+- **De-Esser**: baja las "s" (Frequency, Amount) sin tocar el resto de la voz.
+- **EQ**: Low Cut, Low, Body (cuerpo/barro), Presence. **Air / Fresh**: brillo suave en agudos y frescura.
+- **Compresor**: Threshold, Ratio, Attack, Release, Make Up y Mix paralelo.
+- **Doubler**: doble de voz estéreo (Spread, Width, Mix). **Chorus**: Rate, Depth, Mix.
+- **Delay**: Time en compases según el tempo de FL (1/16 … 1 BAR), Feedback (repeticiones que se apagan), Mix.
+- **Reverb**: Size (0.5 a 10 s), Damp, Mix; pre-delay en 1/32 de negra.
+- **Limiter**: Limit Gain y Ceiling (techo); nunca pasa del techo.
+- **Presets**: Default, Clean Vocal, Lil Uzi Vert, Travis Scott, Drake (aproximaciones de estilo, no las cadenas reales). No tocan Key ni Scale.
+  Guardá/cargá los tuyos con los íconos (archivos .vdmnt).
 
-Latencia ≈ 21 ms (FL Studio la compensa). Sin AVX2, runtime estático: apto para un i5-3330.
+Latencia total ≈ 24 ms (FL la compensa sola). Sin AVX2, runtime estático: apto para i5-3330 (uso medido ≈ 4 % de un núcleo).
 
 ## Compilar (GitHub, sin instalar nada)
 1. Subí TODO el contenido de esta carpeta al repositorio (incluida `assets`, `Source` y `.github`).
@@ -23,4 +27,4 @@ Latencia ≈ 21 ms (FL Studio la compensa). Sin AVX2, runtime estático: apto pa
 4. FL Studio: Options > Manage plugins > Find installed plugins.
 
 ## Pruebas del DSP (opcional)
-`g++ -O2 -std=c++17 tests/test_dsp.cpp -o t && ./t`
+`g++ -O2 -std=c++17 tests/test_dsp.cpp -o t && ./t` y `tests/test_fx.cpp`
